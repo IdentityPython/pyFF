@@ -259,7 +259,16 @@ to sign using HSMs. The only mandatory non-python dependency now is lxml.
 
 * Bugs: Signed feeds can once again be validated by ADFSToolkit/.NET
 
-3.1.2
+3.2.0
 -----
-UNRELEASED
+* Release date: Thu 3 Dec 10:12 CET 2026
 
+* Feature: Added support for PQC via ML-DSA-44/65/87 and SLH-DSA-SHA2-128s/256f keys and W3C URI.
+
+* Feature: Non-standard ScopedUIInfo elements are now ignored when reading mdui elements
+
+* Bug: Signature validation in XDRs was broken and is fixed
+
+* Bug: Failed requests no longer keep the metadata tree in memory until a full garbage collection
+
+* Bug: Loading files with URL special characters in their names now works
