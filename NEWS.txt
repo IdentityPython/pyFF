@@ -272,3 +272,7 @@ to sign using HSMs. The only mandatory non-python dependency now is lxml.
 * Bug: Failed requests no longer keep the metadata tree in memory until a full garbage collection
 
 * Bug: Loading files with URL special characters in their names now works
+
+3.2.1dev0
+-----
+UNRELEASED
