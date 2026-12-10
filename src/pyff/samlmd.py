@@ -1116,7 +1116,6 @@ def discojson_sp_attr(e):
     sp = {}
     sp['entityID'] = entity_id
     sp['profiles'] = {}
-    sp['extra_md'] = {}
 
     for b64_trustinfo in b64_trustinfos:
         try:
@@ -1127,11 +1126,6 @@ def discojson_sp_attr(e):
                     log.warning(f"SP Entity {entity_id} has a duplicate trust profile {name}")
                 else:
                     sp['profiles'][name] = profile
-            for extra_id, extra in trustinfo.get('extra_md', {}).items():
-                if extra_id in sp['extra_md']:
-                    log.warning(f"SP Entity {entity_id} has a duplicate extra IdP metadata {extra_id}")
-                else:
-                    sp['extra_md'][extra_id] = extra
         except Exception:
             log.error(f"Error parsing TrustInfo profile for {entity_id}")
 

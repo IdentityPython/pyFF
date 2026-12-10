@@ -34,14 +34,16 @@ class TestDiscojsonSpAttr(TestCase):
 
     def test_invalid_value_does_not_hide_valid_one(self):
         sp = discojson_sp_attr(_sp('invalidValueForAttribute', _b64({'profiles': {'p1': {'strict': True}}})))
-        assert sp == {'entityID': ENTITY_ID, 'profiles': {'p1': {'strict': True}}, 'extra_md': {}}
+        assert sp == {'entityID': ENTITY_ID, 'profiles': {'p1': {'strict': True}}}
 
-    def test_duplicates_keep_first_and_warn(self):
-        first = {'profiles': {'p1': {'strict': True}}, 'extra_md': {'https://idp.example.com': {'title': 'first'}}}
-        second = {'profiles': {'p1': {'strict': False}}, 'extra_md': {'https://idp.example.com': {'title': 'second'}}}
+    def test_duplicate_profiles_keep_first_and_warn(self):
+        first = {'profiles': {'p1': {'strict': True}}}
+        second = {'profiles': {'p1': {'strict': False}}}
         with self.assertLogs(level='WARNING') as logs:
             sp = discojson_sp_attr(_sp(_b64(first), _b64(second)))
         assert sp['profiles'] == first['profiles']
-        assert sp['extra_md'] == first['extra_md']
         assert any('duplicate trust profile p1' in line for line in logs.output)
-        assert any('duplicate extra IdP metadata https://idp.example.com' in line for line in logs.output)
+
+    def test_extra_md_is_not_passed_through(self):
+        trustinfo = {'profiles': {'p1': {'strict': True}}, 'extra_md': {'https://idp.example.com': {'title': 'x'}}}
+        assert 'extra_md' not in discojson_sp_attr(_sp(_b64(trustinfo)))
