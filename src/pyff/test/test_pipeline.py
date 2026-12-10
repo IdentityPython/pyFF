@@ -1531,6 +1531,7 @@ class SigningTest(PipeLineTest):
                 assert 'https://example.com.com/shibboleth' in str(sp_json)
                 assert len(sp_json) == 2
                 example_sp_json = sp_json[0]
+                assert 'extra_md' not in example_sp_json
                 assert 'customer' in example_sp_json['profiles']
                 customer_tinfo = example_sp_json['profiles']['customer']
                 assert customer_tinfo['entity'][0] == {'entity_id': 'https://example.org/idp.xml', 'include': True}
