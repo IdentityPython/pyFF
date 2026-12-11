@@ -1110,12 +1110,7 @@ def _discojson_sp(req, *opts):
     For each SP with trust information, the representation of
     that information is as follows.
 
-    If there are MetadataSource elements, there will be a key
-    'extra_md' pointing to a dictionary of the metadata from those additional
-    sources, with entityIDs as keys and entities (with the format provided by
-    the discojson function above) as values.
-
-    Then there will be a key 'profiles' pointing to a dictionary
+    There will be a key 'profiles' pointing to a dictionary
     in which the keys are the names of the trust profiles, and the values
     are json representations of those trust profiles.
 

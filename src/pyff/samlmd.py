@@ -189,21 +189,6 @@ class SAMLMetadataResourceParser(PyffParser):
             resource.expire_time = expire_time
             info.expiration_time = str(expire_time)
 
-        def _extra_md(_t, resource_opts, **kwargs):
-            entityID = kwargs.get('entityID')
-            if resource_opts['alias'] != entityID:
-                return _t
-            sp_entities = kwargs.get('sp_entities')
-            location = kwargs.get('location')
-            sp_entity = sp_entities.find("{{{}}}EntityDescriptor[@entityID='{}']".format(NS['md'], entityID))
-            if sp_entity is not None:
-                md_source = sp_entity.find(
-                    "{{{}}}SPSSODescriptor/{{{}}}Extensions/{{{}}}TrustInfo/{{{}}}MetadataSource[@src='{}']".format(NS['md'], NS['md'], NS['ti'], NS['ti'], location)
-                )
-                for e in iter_entities(_t):
-                    md_source.append(e)
-            return etree.Element("{{{}}}EntitiesDescriptor".format(NS['md']))
-
         if t is not None:
             resource.t = t
             resource.type = "application/samlmetadata+xml"
@@ -211,22 +196,6 @@ class SAMLMetadataResourceParser(PyffParser):
             for e in iter_entities(t):
                 entityID = e.get('entityID')
                 info.entities.append(entityID)
-
-                md_source = e.find(
-                    "{{{}}}SPSSODescriptor/{{{}}}Extensions/{{{}}}TrustInfo/{{{}}}MetadataSource".format(NS['md'], NS['md'], NS['ti'], NS['ti'])
-                )
-                if md_source is not None:
-                    location = md_source.attrib.get('src')
-                    if location is not None:
-                        child_opts = resource.opts.model_copy(update={'alias': entityID}, deep=True)
-
-                        r = resource.add_child(location, child_opts)
-                        kwargs = {
-                            'entityID': entityID,
-                            'sp_entities': t,
-                            'location': location,
-                        }
-                        r.add_via(Lambda(_extra_md, **kwargs))
 
         if trust_info is not None:
             resource.trust_info = trust_info
@@ -1042,24 +1011,6 @@ def discojson_sp(e, global_trust_info=None, global_md_sources=None):
         return None
 
     sp['entityID'] = e.get('entityID', None)
-
-    md_sources = e.findall(
-        "{{{}}}SPSSODescriptor/{{{}}}Extensions/{{{}}}TrustInfo/{{{}}}MetadataSource".format(
-            NS['md'], NS['md'], NS['ti'], NS['ti']
-        )
-    )
-
-    sp['extra_md'] = {}
-    for md_source in md_sources:
-        dname_external = {}
-        for dname in md_source.iterfind('.//{{{}}}DisplayName'.format(NS['ti'])):
-            lang = dname.attrib['{{{}}}lang'.format(NS['xml'])]
-            dname_external[lang] = dname.text
-
-        for idp in md_source.findall("{{{}}}EntityDescriptor".format(NS['md'])):
-            idp_json = discojson(idp)
-            idp_json['hint'] = dname_external
-            sp['extra_md'][idp_json['entityID']] = idp_json
 
     sp['profiles'] = {}
     # Grab trust profile emements, and translate to json
