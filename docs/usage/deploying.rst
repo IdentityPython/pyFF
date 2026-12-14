@@ -77,10 +77,17 @@ apropriate for your situation) and modify accordingly.
            - MDQ_URL=http://pyff/entities/
            - BASE_URL=https://your.public.domain
            - STORAGE_DOMAIN=your.public.domain
-           - SEARCH_URL=http://pyff/api/search
+           - SEARCH_URL=http://pyff/api/search  # deprecated, see the note below
      pyff:
         image: platform.sunet.se.se/swamid/pyff:stable
         container_name: pyff-api
+
+.. note::
+
+   The ``/api/search`` endpoint used for ``SEARCH_URL`` is deprecated and will be removed.
+   Responses carry ``Deprecation`` and ``Link: <...>; rel="successor-version"`` headers, and
+   a warning is logged on first use. Use `thiss-mdq <https://github.com/TheIdentitySelector/thiss-mdq>`_
+   instead.
 
 
 Scenario 2: offline signing

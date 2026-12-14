@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import time
+import warnings
 from copy import deepcopy
 from datetime import datetime, timedelta
 from io import BytesIO
@@ -18,7 +19,7 @@ from whoosh.qparser import MultifieldParser, QueryParser
 from whoosh.writing import CLEAR
 
 from pyff import merge_strategies
-from pyff.constants import ATTRS, ATTRS_INV, NS, config
+from pyff.constants import ATTRS, ATTRS_INV, NS, SEARCH_DEPRECATION_MESSAGE, config
 from pyff.logs import get_log
 from pyff.resource import IconHandler
 from pyff.samlmd import (
@@ -394,6 +395,8 @@ class SAMLStoreBase:
 
     def search(self, query=None, path=None, entity_filter=None, related=None):
         """
+        Deprecated: text search will be removed, use thiss-mdq instead.
+
         :param query: A string to search for.
         :param path: The repository collection (@Name) to search in - None for search in all collections
         :param entity_filter: An optional lookup expression used to filter the entries before search is done.
@@ -409,6 +412,7 @@ class SAMLStoreBase:
         :value: The entityID of the EntityDescriptor
         :id: A sha1-ID of the entityID - on the form {sha1}<sha1-hash-of-entityID>
         """
+        warnings.warn(SEARCH_DEPRECATION_MESSAGE, DeprecationWarning, stacklevel=2)
 
         match_query = bool(len(query) > 0)
 
@@ -787,6 +791,8 @@ class RedisWhooshStore(SAMLStoreBase):  # TODO: This needs a gc mechanism for ke
 
     @ttl_cache(ttl=config.cache_ttl, maxsize=config.cache_size)
     def search(self, query=None, path=None, entity_filter=None, related=None):
+        """Deprecated: text search will be removed, use thiss-mdq instead."""
+        warnings.warn(SEARCH_DEPRECATION_MESSAGE, DeprecationWarning, stacklevel=2)
         if entity_filter:
             query = f"{query!s} AND {entity_filter!s}"
         query = self._prep_key(query)

@@ -18,8 +18,8 @@ from pyramid.testing import DummyRequest
 from pyuppsala import etree
 from wsgi_intercept.interceptor import RequestsInterceptor, UrllibInterceptor
 
-from pyff.api import mkapp, search_handler
-from pyff.constants import config
+from pyff.api import SEARCH_DEPRECATED_SINCE, _log_search_deprecation, mkapp, search_handler
+from pyff.constants import THISS_MDQ_URL, config
 from pyff.resource import ResourceException
 from pyff.samlmd import iter_entities
 from pyff.test import SignerTestCase
@@ -200,6 +200,20 @@ class SearchHandlerTest(unittest.TestCase):
     def test_content_type(self):
         response, _chunks = self._search([], q='example')
         assert response.content_type == 'application/json'
+
+    def test_deprecation_headers(self):
+        response, _chunks = self._search([], q='example')
+        assert response.headers['Deprecation'] == f'@{SEARCH_DEPRECATED_SINCE}'
+        assert response.headers['Link'] == f'<{THISS_MDQ_URL}>; rel="successor-version"'
+
+    def test_deprecation_logged_once(self):
+        _log_search_deprecation.cache_clear()
+        with self.assertLogs('pyff.api', level='WARNING') as logs:
+            self._search([], q='one')
+            self._search([], q='two')
+        assert len(logs.records) == 1
+        assert 'deprecated' in logs.records[0].getMessage()
+        assert THISS_MDQ_URL in logs.records[0].getMessage()
 
 
 class PyFFAPITestResources(PipeLineTest):

@@ -55,6 +55,13 @@ PLACEHOLDER_ICON = 'data:image/gif;base64,R0lGODlhAQABAIABAP///wAAACH5BAEKAAEALA
 
 DIGESTS = ['sha1', 'md5', 'null']
 
+THISS_MDQ_URL = 'https://github.com/TheIdentitySelector/thiss-mdq'
+
+SEARCH_DEPRECATION_MESSAGE = (
+    f'Text search (the /api/search endpoint and the store search() method) is deprecated '
+    f'and will be removed. Use thiss-mdq instead: {THISS_MDQ_URL}'
+)
+
 
 def as_string(o):
     if type(o) not in (str,):

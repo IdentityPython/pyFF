@@ -1,17 +1,25 @@
 import os
 import shutil
 import tempfile
+import warnings
 from unittest import TestCase
 
 import fakeredis
 
-from pyff.constants import ATTRS
+from pyff.constants import ATTRS, THISS_MDQ_URL
 from pyff.store import MemoryStore, RedisWhooshStore, SAMLStoreBase, entity_attribute_dict
 from pyff.utils import parse_xml, resource_filename, root
 
 
+def ignore_search_deprecation(test_case):
+    """Silence the search() deprecation warning for the rest of a test; tests of the warning itself still see it."""
+    test_case.enterContext(warnings.catch_warnings())
+    warnings.filterwarnings('ignore', message='Text search', category=DeprecationWarning)
+
+
 class TestRedisWhooshStore(TestCase):
     def setUp(self):
+        ignore_search_deprecation(self)
         self.datadir = resource_filename('metadata', 'test/data')
         self.test01_source = os.path.join(self.datadir, 'test01.xml')
         self.test01 = parse_xml(self.test01_source)
@@ -140,6 +148,13 @@ class TestRedisWhooshStore(TestCase):
             assert e[0].get('entityID') is not None
             assert e[0].get('entityID') == entity_id
 
+    def test_search_is_deprecated(self):
+        store = RedisWhooshStore(directory=self.dir, clear=True, name="test", redis=fakeredis.FakeStrictRedis())
+        store.update(self.test01, etag='test01', lazy=False)
+        with self.assertWarns(DeprecationWarning) as cm:
+            store.search('deprecation-check')
+        assert THISS_MDQ_URL in str(cm.warning)
+
     def test_search_swamid(self):
         store = RedisWhooshStore(directory=self.dir, clear=True, name="test", redis=fakeredis.FakeStrictRedis())
         store.update(self.swamid, etag='test01', lazy=False)
@@ -167,6 +182,7 @@ class TestRedisWhooshStore(TestCase):
 
 class TestMemoryStore(TestCase):
     def setUp(self):
+        ignore_search_deprecation(self)
         self.datadir = resource_filename('metadata', 'test/data')
         self.test01_source = os.path.join(self.datadir, 'test01.xml')
         self.test01 = parse_xml(self.test01_source)
@@ -182,6 +198,13 @@ class TestMemoryStore(TestCase):
         assert len(store.collections()) == 0
         assert str(store)
         assert not store.attributes()
+
+    def test_search_is_deprecated(self):
+        store = MemoryStore()
+        store.update(self.test01)
+        with self.assertWarns(DeprecationWarning) as cm:
+            store.search('example')
+        assert THISS_MDQ_URL in str(cm.warning)
 
     def test_search_scoped_ui_info(self):
         """Terms found only in non-standard oaf:ScopedUIInfo must not be searchable."""
