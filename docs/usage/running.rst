@@ -45,8 +45,8 @@ choose. It is usually easiest to use a single worker and multiple threads - at l
 
 The example above would launch the pyFF wsgi app on port 8080. However using pyFF in this way requires that you structure your
 pipeline a bit differently. In the name of flexibility, most of the request processing (with the exception of a few APIs such 
-as webfinger and search which are always available) of the pyFF wsgi app is actually delegated to the pipeline. Lets look at
-a basic example:
+as webfinger and the deprecated search endpoint, which are always available) of the pyFF wsgi app is actually delegated to the
+pipeline. Lets look at a basic example:
 
 .. code-block:: yaml
 

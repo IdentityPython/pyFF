@@ -2,7 +2,8 @@ import importlib
 import threading
 import traceback
 from collections.abc import Generator, Iterable, Mapping
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from json import dumps
 from typing import Any, Optional
 from urllib.parse import quote
@@ -19,7 +20,7 @@ from pyramid.response import Response
 from pyuppsala import etree
 
 from pyff import __version__
-from pyff.constants import config
+from pyff.constants import SEARCH_DEPRECATION_MESSAGE, THISS_MDQ_URL, config
 from pyff.exceptions import ResourceException
 from pyff.logs import get_log
 from pyff.pipes import plumbing
@@ -465,13 +466,27 @@ def pipeline_handler(request: Request) -> Response:
     return response
 
 
+# The Deprecation header (RFC 9745) carries the date the endpoint was deprecated as a Unix timestamp.
+SEARCH_DEPRECATED_SINCE = int(datetime(2026, 12, 14, tzinfo=timezone.utc).timestamp())
+
+
+@lru_cache(maxsize=None)
+def _log_search_deprecation() -> None:
+    """Log the search deprecation notice once per process rather than on every request."""
+    log.warning(SEARCH_DEPRECATION_MESSAGE)
+
+
 def search_handler(request: Request) -> Response:
     """
-    Implements the /api/search endpoint
+    Implements the /api/search endpoint.
+
+    Deprecated: text search will be removed, use thiss-mdq instead. Responses carry
+    Deprecation and Link (rel="successor-version") headers.
 
     :param request: the HTTP request with the 'query' request parameter
     :return: a JSON search result
     """
+    _log_search_deprecation()
     match = request.params.get('q', request.params.get('query', ""))
 
     # Enable matching on scope.
@@ -493,6 +508,8 @@ def search_handler(request: Request) -> Response:
         yield b']'
 
     response = Response(content_type='application/json')
+    response.headers['Deprecation'] = f'@{SEARCH_DEPRECATED_SINCE}'
+    response.headers['Link'] = f'<{THISS_MDQ_URL}>; rel="successor-version"'
     response.app_iter = _response()
     return response
 

@@ -17,9 +17,10 @@ the pybergshamra package (0.11.1 or newer), which supports PKCS#11 and other mec
 talking to HSMs and other cryptographic hardware.
 
 **pyFF** is also a complete implementation of the SAML metadata query protocol as 
-described in draft-young-md-query and draft-young-md-query-saml and implements
-extensions to MDQ for searching which means pyFF can be used as the backend for
-a discovery service for large-scale identity federations.
+described in draft-young-md-query and draft-young-md-query-saml. It also provides
+a text search endpoint (``/api/search``) which is deprecated and will be removed; use
+`thiss-mdq <https://github.com/TheIdentitySelector/thiss-mdq>`_ instead as the backend
+for a discovery service for large-scale identity federations.
 
 Possible usecases include running an federation aggregator, filtering metadata for use
 by a discovery service, generating reports from metadata (eg certificate expiration reports),
