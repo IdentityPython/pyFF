@@ -1,4 +1,5 @@
 import json
+import logging
 import re
 import traceback
 from base64 import b64decode
@@ -52,6 +53,21 @@ from .resource import Resource, ResourceOpts
 
 log = get_log(__name__)
 
+# Precomputed Clark-notation tag names to avoid repeated
+# ``f"{{{NS[...]}}}..."`` formatting inside per-entity hot loops.
+_MD_ENTITY_DESCRIPTOR = f"{{{NS['md']}}}EntityDescriptor"
+_MD_ENTITIES_DESCRIPTOR = f"{{{NS['md']}}}EntitiesDescriptor"
+_MD_EXTENSIONS = f"{{{NS['md']}}}Extensions"
+_MD_IDP_SSO = f"{{{NS['md']}}}IDPSSODescriptor"
+_MD_SP_SSO = f"{{{NS['md']}}}SPSSODescriptor"
+_MD_AA = f"{{{NS['md']}}}AttributeAuthorityDescriptor"
+_MD_SSO_SERVICE = f"{{{NS['md']}}}SingleSignOnService"
+_MD_ACS_SERVICE = f"{{{NS['md']}}}AssertionConsumerService"
+_MDATTR_ENTITY_ATTRS = f"{{{NS['mdattr']}}}EntityAttributes"
+_SAML_ATTR = f"{{{NS['saml']}}}Attribute"
+_SAML_ATTR_VAL = f"{{{NS['saml']}}}AttributeValue"
+_MDUI_DOMAIN_HINT = f"{{{NS['mdui']}}}DomainHint"
+
 
 class EntitySet:
     def __init__(self, initial=None):
@@ -72,10 +88,12 @@ class EntitySet:
         yield from list(self._e.values())
 
     def __len__(self):
-        return len(list(self._e.keys()))
+        # Direct dict length without allocating an intermediate list of keys.
+        return len(self._e)
 
     def __contains__(self, item):
-        return item.get('entityID') in list(self._e.keys())
+        # O(1) dict membership check instead of scanning a temporary key list.
+        return item.get('entityID') in self._e
 
 
 def find_merge_strategy(strategy_name):
@@ -116,7 +134,7 @@ def parse_saml_metadata(
         t = check_signature(t, opts.verify, source=base_url)
 
         trust_info = None
-        extensions = t.find('{{{}}}Extensions'.format(NS['md']))
+        extensions = t.find(_MD_EXTENSIONS)
 
         if opts.cleanup is not None:
             for cb in opts.cleanup:
@@ -138,11 +156,20 @@ def parse_saml_metadata(
             )
 
         if t is not None:
-            if t.tag == "{{{}}}EntityDescriptor".format(NS['md']):
+            if t.tag == _MD_ENTITY_DESCRIPTOR:
+                # When ``opts.validate_schema`` is enabled, ``filter_or_validate``
+                # just validated this single EntityDescriptor above; avoid a
+                # redundant second schema pass when wrapping it in an
+                # EntitiesDescriptor.
                 t = entitiesdescriptor(
-                    [t], base_url, copy=False, validate=True, filter_invalid=filter_invalid, nsmap=t.nsmap
+                    [t],
+                    base_url,
+                    copy=False,
+                    validate=not opts.validate_schema,
+                    filter_invalid=filter_invalid,
+                    nsmap=t.nsmap,
                 )
-            elif t.tag == "{{{}}}EntitiesDescriptor".format(NS['md']) and extensions is not None:
+            elif t.tag == _MD_ENTITIES_DESCRIPTOR and extensions is not None:
                 trust_info = discojson_sp(extensions)
 
     except Exception as ex:
@@ -153,7 +180,9 @@ def parse_saml_metadata(
 
         return None, None, None, ex
 
-    log.debug("returning %d valid entities" % len(list(iter_entities(t))))
+    # Avoid materializing ``list(iter_entities(t))`` when DEBUG logging is off.
+    if log.isEnabledFor(logging.DEBUG):
+        log.debug("returning %d valid entities" % len(list(iter_entities(t))))
 
     return t, trust_info, expire_time_offset, None
 
@@ -163,19 +192,33 @@ class SAMLParserInfo(ParserInfo):
 
 
 class SAMLMetadataResourceParser(PyffParser):
+    """Parser for SAML 2.0 XML metadata documents.
+
+    Declares ``accepts_bytes = True`` so :func:`~pyff.parse.parse_resource`
+    passes raw UTF-8/ASCII bytes straight into :class:`io.BytesIO`, avoiding an
+    unnecessary ``bytes -> str -> bytes`` roundtrip before XML parsing.
+    """
+
+    accepts_bytes = True
+
     def __init__(self):
         pass
 
     def __str__(self):
         return "SAML"
 
-    def magic(self, content: str) -> bool:
+    def magic(self, content: str | bytes) -> bool:
+        """Return True if *content* looks like a SAML metadata document."""
+        if isinstance(content, bytes):
+            return b"EntitiesDescriptor" in content or b"EntityDescriptor" in content
         return "EntitiesDescriptor" in content or "EntityDescriptor" in content
 
-    def parse(self, resource: Resource, content: str) -> SAMLParserInfo:
+    def parse(self, resource: Resource, content: str | bytes) -> SAMLParserInfo:
+        """Parse SAML metadata from *content* and populate *resource*."""
         info = SAMLParserInfo(description='SAML Metadata', expiration_time='')
+        stream = BytesIO(content) if isinstance(content, bytes) else unicode_stream(content)
         t, trust_info, expire_time_offset, exception = parse_saml_metadata(
-            unicode_stream(content),
+            stream,
             base_url=resource.url,
             opts=resource.opts,
             validation_errors=info.validation_errors,
@@ -492,7 +535,7 @@ def entitiesdescriptor(
         attrs['cacheDuration'] = cache_duration
     if valid_until is not None:
         attrs['validUntil'] = valid_until
-    t = etree.Element("{{{}}}EntitiesDescriptor".format(NS['md']), **attrs)
+    t = etree.Element(_MD_ENTITIES_DESCRIPTOR, **attrs)
     # A cross-document append has lxml's move semantics in pyuppsala too: the
     # subtree is cloned into the target document, but the source's live element
     # proxies are re-pointed onto the clone and the source node is detached from
@@ -504,7 +547,15 @@ def entitiesdescriptor(
     # and can serve an aggregate with entities missing. Copy first so each
     # request works on private elements and the store is never touched.
     if copy:
-        t.extend(deepcopy(entity) for entity in entities)
+        # Prefer pyuppsala's native bulk ``extend_copies`` (clones all entity
+        # subtrees directly into ``t`` in Rust without creating intermediate
+        # detached documents per entity); fall back to ``deepcopy`` on older
+        # backends.
+        extend_copies = getattr(t, 'extend_copies', None)
+        if extend_copies is not None:
+            extend_copies(entities)
+        else:
+            t.extend(deepcopy(entity) for entity in entities)
     else:
         t.extend(entities)
 
@@ -544,7 +595,7 @@ def entities_list(t=None):
     """
     if t is None:
         return []
-    elif root(t).tag == "{{{}}}EntityDescriptor".format(NS['md']):
+    elif root(t).tag == _MD_ENTITY_DESCRIPTOR:
         return [root(t)]
     else:
         return iter_entities(t)
@@ -553,7 +604,7 @@ def entities_list(t=None):
 def iter_entities(t):
     if t is None:
         return []
-    return t.iter('{{{}}}EntityDescriptor'.format(NS['md']))
+    return t.iter(_MD_ENTITY_DESCRIPTOR)
 
 
 def find_entity(t, e_id, attr='entityID'):
@@ -565,12 +616,17 @@ def find_entity(t, e_id, attr='entityID'):
 
 # semantics copied from https://github.com/lordal/md-summary/blob/master/md-summary
 # many thanks to Anders Lordahl & Scotty Logan for the idea
-def guess_entity_software(e):
+def guess_entity_software(e, entity_id=None):
+    """Heuristically identify the SAML implementation from endpoint URLs or ``entityID``.
+
+    Callers that already read ``e.get('entityID')`` can pass *entity_id* to
+    avoid an extra XML attribute lookup across the native boundary.
+    """
     # One native pass per service type collecting the Location attributes,
     # instead of two Python ElementPath scans materializing every endpoint.
     for location in chain(
-        collect_attr(e, 'Location', "{{{}}}SingleSignOnService".format(NS['md'])),
-        collect_attr(e, 'Location', "{{{}}}AssertionConsumerService".format(NS['md'])),
+        collect_attr(e, 'Location', _MD_SSO_SERVICE),
+        collect_attr(e, 'Location', _MD_ACS_SERVICE),
     ):
         if location:
             if (
@@ -620,7 +676,8 @@ def guess_entity_software(e):
             if 'my.salesforce.com' in location:
                 return 'Salesforce'
 
-    entity_id = e.get('entityID')
+    if entity_id is None:
+        entity_id = e.get('entityID')
     if '/shibboleth' in entity_id:
         return 'Shibboleth'
     if entity_id.endswith('/metadata.php'):
@@ -632,20 +689,26 @@ def guess_entity_software(e):
 
 
 def is_idp(entity):
-    return has_tag(entity, "{{{}}}IDPSSODescriptor".format(NS['md']))
+    return has_tag(entity, _MD_IDP_SSO)
 
 
 def is_sp(entity):
-    return has_tag(entity, "{{{}}}SPSSODescriptor".format(NS['md']))
+    return has_tag(entity, _MD_SP_SSO)
 
 
 def is_aa(entity):
-    return has_tag(entity, "{{{}}}AttributeAuthorityDescriptor".format(NS['md']))
+    return has_tag(entity, _MD_AA)
 
 
-def _domains(entity):
-    domains = [url2host(entity.get('entityID'))]
-    for d in collect_text(entity, "{{{}}}DomainHint".format(NS['mdui'])):
+def _domains(entity, entity_id=None):
+    """Return unique domain names from ``entityID`` and any ``mdui:DomainHint`` elements.
+
+    Accepts an optional pre-fetched *entity_id* to avoid repeated attribute lookups.
+    """
+    if entity_id is None:
+        entity_id = entity.get('entityID')
+    domains = [url2host(entity_id)]
+    for d in collect_text(entity, _MDUI_DOMAIN_HINT):
         if d not in domains:
             domains.append(d)
     return domains
@@ -655,18 +718,19 @@ def with_entity_attributes(entity, cb):
     # Collect the (Name, [AttributeValue text...]) groups in one native pass
     # without creating a Python proxy per node.
     for an, values in entity.fast_collect_grouped_text(
-        "{{{}}}EntityAttributes".format(NS['mdattr']),
-        "{{{}}}Attribute".format(NS['saml']),
+        _MDATTR_ENTITY_ATTRS,
+        _SAML_ATTR,
         'Name',
-        "{{{}}}AttributeValue".format(NS['saml']),
+        _SAML_ATTR_VAL,
     ):
         cb(an, values)
 
 
-def _all_domains_and_subdomains(entity):
+def _all_domains_and_subdomains(entity, entity_id=None):
+    """Expand ``_domains(entity)`` into all non-TLD parent subdomains."""
     dlist = []
     try:
-        for dn in _domains(entity):
+        for dn in _domains(entity, entity_id=entity_id):
             for sub in subdomains(dn):
                 if len(sub) > 1:  # TLD
                     dlist.append(sub)
@@ -676,12 +740,18 @@ def _all_domains_and_subdomains(entity):
 
 
 def entity_attributes(entity):
+    """Return a dict mapping ``mdattr:EntityAttributes`` attribute names to value lists."""
     d = {}
 
-    def _u(an, values):
+    # Call fast_collect_grouped_text directly instead of going through a Python
+    # callback closure in with_entity_attributes.
+    for an, values in entity.fast_collect_grouped_text(
+        _MDATTR_ENTITY_ATTRS,
+        _SAML_ATTR,
+        'Name',
+        _SAML_ATTR_VAL,
+    ):
         d[an] = values
-
-    with_entity_attributes(entity, _u)
 
     return d
 
@@ -701,15 +771,26 @@ def find_in_document(t, member):
     raise MetadataException(f"unknown format for filtr member: {member}")
 
 
-def entity_attribute_dict(entity):
-    d = {}
+def entity_attribute_dict(entity, entity_id=None):
+    """Build the full searchable attribute dictionary for an ``EntityDescriptor``.
 
-    def _u(an, values):
+    Combines ``mdattr:EntityAttributes`` (collected in a single native pass),
+    derived domains/subdomains, SAML roles (``idp``/``sp``/``aa``), discoverable
+    entity category, and guessed software. Pass a pre-fetched *entity_id* when
+    available to avoid redundant XML attribute lookups on the indexing hot path.
+    """
+    d = {}
+    for an, values in entity.fast_collect_grouped_text(
+        _MDATTR_ENTITY_ATTRS,
+        _SAML_ATTR,
+        'Name',
+        _SAML_ATTR_VAL,
+    ):
         d[an] = values
 
-    with_entity_attributes(entity, _u)
-
-    d[ATTRS['domain']] = _all_domains_and_subdomains(entity)
+    if entity_id is None:
+        entity_id = entity.get('entityID')
+    d[ATTRS['domain']] = _all_domains_and_subdomains(entity, entity_id=entity_id)
 
     roles = d.setdefault(ATTRS['role'], [])
     if is_idp(entity):
@@ -724,7 +805,7 @@ def entity_attribute_dict(entity):
         roles.append('aa')
 
     if ATTRS['software'] not in d:
-        d[ATTRS['software']] = [guess_entity_software(entity)]
+        d[ATTRS['software']] = [guess_entity_software(entity, entity_id=entity_id)]
 
     return d
 

@@ -276,3 +276,9 @@ to sign using HSMs. The only mandatory non-python dependency now is lxml.
 3.2.1dev0
 -----
 UNRELEASED
+
+* Performance: Require `pyuppsala>=0.13.2` and `pybergshamra>=0.12.1` for faster
+  large-aggregate signing, verification, and streaming writes; cache loaded
+  signing keys and PEM verification certificates; add native fast paths for
+  `tidy.xsl`, namespace checks, `MemoryStore` indexing/detaching, `fork`
+  leading `select`, and local `file://` loading.

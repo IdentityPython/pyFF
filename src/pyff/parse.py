@@ -144,9 +144,25 @@ def add_parser(parser):
     _parsers.insert(0, parser)
 
 
-def parse_resource(resource: Resource, content: str) -> Optional[ParserInfo]:
+def parse_resource(resource: Resource, content: str | bytes) -> Optional[ParserInfo]:
+    """Dispatch fetched resource *content* to the first registered parser whose ``magic`` matches.
+
+    Parsers that declare ``accepts_bytes = True`` (such as
+    :class:`~pyff.samlmd.SAMLMetadataResourceParser`) receive raw UTF-8/ASCII
+    ``bytes`` directly so XML payloads skip an intermediate decode-to-``str``
+    and re-encode-to-``bytes`` roundtrip. Text-only parsers lazily share a
+    single UTF-8 decoding of *content*.
+    """
+    text: Optional[str] = None
     for parser in _parsers:
-        if parser.magic(content):
+        if isinstance(content, bytes) and not getattr(parser, 'accepts_bytes', False):
+            # Lazily decode once if a text-only parser inspects raw bytes.
+            if text is None:
+                text = content.decode('utf-8')
+            candidate: str | bytes = text
+        else:
+            candidate = content
+        if parser.magic(candidate):
             resource.last_parser = parser
-            return parser.parse(resource, content)
+            return parser.parse(resource, candidate)
     return None
