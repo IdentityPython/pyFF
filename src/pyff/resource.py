@@ -677,14 +677,32 @@ class Resource(Watchable):
                 trust_info[r.url] = r.trust_info['profiles']
         return trust_info
 
-    def global_md_sources(self):
+    def global_md_sources(self) -> defaultdict[str, list[str]]:
+        """
+        Map each entityID to the URLs of the resources it was loaded from: the SAML resource
+        itself plus any directory resources containing it. The order of the URLs is not significant.
+        """
+        from pyff.parse import DirectoryParserInfo
         from pyff.samlmd import SAMLParserInfo
 
-        md_sources = defaultdict(list)
-        for r in self.walk():
+        md_sources: defaultdict[str, list[str]] = defaultdict(list)
+
+        def _add(entity_id: str, url: str) -> None:
+            if url not in md_sources[entity_id]:
+                md_sources[entity_id].append(url)
+
+        def _collect(r: Resource, directories: tuple[str, ...]) -> None:
             if r.url:
                 for info in r._infos:
                     if isinstance(info.parser_info, SAMLParserInfo):
                         for entity_id in info.parser_info.entities:
-                            md_sources[entity_id].append(r.url)
+                            _add(entity_id, r.url)
+                            for directory in directories:
+                                _add(entity_id, directory)
+                if any(isinstance(info.parser_info, DirectoryParserInfo) for info in r._infos):
+                    directories = (*directories, r.url)
+            for c in r.children:
+                _collect(c, directories)
+
+        _collect(self, ())
         return md_sources

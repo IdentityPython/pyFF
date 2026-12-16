@@ -1656,3 +1656,30 @@ class SigningTest(PipeLineTest):
                 pass
             finally:
                 shutil.rmtree(tmpdir)
+
+    def test_discojson_md_source_directory(self):
+        with patch.multiple("sys", exit=self.sys_exit):
+            mddir = tempfile.mkdtemp()
+            outdir = tempfile.mkdtemp()
+            try:
+                shutil.copy(f"{self.datadir}/metadata/test01.xml", mddir)
+                self.exec_pipeline(f"""
+- load:
+   - {mddir}
+- select
+- discojson
+- publish:
+    output: {outdir}/disco.json
+    raw: true
+    update_store: false
+""")
+                with open(f"{outdir}/disco.json") as f:
+                    idps_json = json.load(f)
+
+                md_source = idps_json[0]['md_source']
+                assert f"file://{mddir}/test01.xml" in md_source
+                assert f"dir://{mddir}" in md_source
+                assert len(md_source) == len(set(md_source))
+            finally:
+                shutil.rmtree(mddir)
+                shutil.rmtree(outdir)

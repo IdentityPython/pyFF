@@ -1050,8 +1050,9 @@ def discojson_sp(e, global_trust_info=None, global_md_sources=None):
             refname = profileref_el.text
             sources = global_md_sources[sp['entityID']]
             for source in sources:
-                if refname in global_trust_info[source]:
-                    sp['profiles'][refname] = global_trust_info[source][refname]
+                source_profiles = global_trust_info.get(source, {})
+                if refname in source_profiles:
+                    sp['profiles'][refname] = source_profiles[refname]
                     break
 
     return sp

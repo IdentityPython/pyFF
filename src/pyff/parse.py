@@ -32,6 +32,10 @@ class ParserInfo(BaseModel):
         return res
 
 
+class DirectoryParserInfo(ParserInfo):
+    """Parser info for a resource that was expanded into one child per file in a directory."""
+
+
 ResourceInfo.model_rebuild()
 
 
@@ -84,7 +88,7 @@ class DirectoryParser(PyffParser):
 
     def parse(self, resource: Resource, content: str) -> ParserInfo:
         resource.children = deque()
-        info = ParserInfo(description='Directory', expiration_time='never expires')
+        info = DirectoryParserInfo(description='Directory', expiration_time='never expires')
         n = 0
         for fn in find_matching_files(content, self.extensions):
             child_opts = resource.opts.model_copy(update={'alias': None})
