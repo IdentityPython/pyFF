@@ -1,3 +1,4 @@
+import hashlib
 import ipaddress
 import json
 import operator
@@ -11,11 +12,6 @@ from io import BytesIO
 from threading import ThreadError
 
 from cachetools.func import ttl_cache
-from redis_collections import Dict, Set
-from whoosh.fields import ID, KEYWORD, NGRAMWORDS, Schema
-from whoosh.filedb.filestore import FileStorage
-from whoosh.qparser import MultifieldParser, QueryParser
-from whoosh.writing import CLEAR
 
 from pyff import merge_strategies
 from pyff.constants import ATTRS, ATTRS_INV, NS, config
@@ -31,8 +27,6 @@ from pyff.samlmd import (
     entity_simple_summary,
     find_entity,
     find_merge_strategy,
-    is_idp,
-    is_sp,
     iter_entities,
     object_id,
 )
@@ -54,6 +48,90 @@ from pyff.utils import (
 log = get_log(__name__)
 
 DINDEX = ('sha1', 'sha256', 'null')
+# Precomputed Clark-notation tag names and regex for the common role/child XPath fast path.
+_MD_ENTITY_DESCRIPTOR = f"{{{NS['md']}}}EntityDescriptor"
+_MD_ENTITIES_DESCRIPTOR = f"{{{NS['md']}}}EntitiesDescriptor"
+_SIMPLE_MD_CHILD_XP = re.compile(r'^//md:EntityDescriptor\[md:([A-Za-z_][\w.-]*)\]$')
+# Lazily populated cache of redis_collections-backed wrapper classes so CLI and
+# MemoryStore runs avoid importing redis_collections/redis at module load time.
+_REDIS_COLLECTION_CLASSES = None
+
+
+def _get_redis_collection_classes():
+    """Lazily define and cache the Redis-backed collection wrapper classes.
+
+    Deferring ``from redis_collections import Dict, Set`` until a Redis store
+    is actually constructed avoids startup import overhead for the default
+    in-memory store.
+    """
+    global _REDIS_COLLECTION_CLASSES
+    if _REDIS_COLLECTION_CLASSES is None:
+        from redis_collections import Dict, Set
+
+        class StringSet(Set):
+            _pickle = Unpickled._pickle
+            _unpickle = Unpickled._unpickle
+            _pickle_3 = _pickle
+            _unpickle_3 = _unpickle
+            _pickle_value = _pickle
+            _unpickle_value = _unpickle
+            _pickle_key = _pickle
+            _unpickle_key = _unpickle
+
+        class StringDict(Dict):
+            _pickle = Unpickled._pickle
+            _unpickle = Unpickled._unpickle
+            _pickle_3 = _pickle
+            _unpickle_3 = _unpickle
+            _pickle_value = _pickle
+            _unpickle_value = _unpickle
+            _pickle_key = _pickle
+            _unpickle_key = _unpickle
+
+        class JSONDict(Dict):
+            _pickle_key = Unpickled._pickle
+            _unpickle_key = Unpickled._unpickle
+
+            def _pickle(self, x):
+                return json.dumps(x)
+
+            def _unpickle(self, x):
+                return json.loads(b2u(x))
+
+            _pickle_3 = _pickle
+            _unpickle_3 = _unpickle
+            _pickle_value = _pickle
+            _unpickle_value = _unpickle
+
+        class XMLDict(Dict):
+            _pickle_key = Unpickled._pickle
+            _unpickle_key = Unpickled._unpickle
+
+            def _pickle(self, data):
+                return dumptree(data)
+
+            def _unpickle(self, pickled_data):
+                return root(parse_xml(BytesIO(pickled_data)))
+
+            _pickle_3 = _pickle
+            _unpickle_3 = _unpickle
+            _pickle_value = _pickle
+            _unpickle_value = _unpickle
+
+        _REDIS_COLLECTION_CLASSES = {
+            'StringSet': StringSet,
+            'StringDict': StringDict,
+            'JSONDict': JSONDict,
+            'XMLDict': XMLDict,
+        }
+    return _REDIS_COLLECTION_CLASSES
+
+
+def __getattr__(name):
+    """Preserve backwards-compatible module-level imports of Redis collection classes."""
+    if name in ('StringSet', 'StringDict', 'JSONDict', 'XMLDict'):
+        return _get_redis_collection_classes()[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def make_store_instance(*args, **kwargs):
@@ -72,60 +150,6 @@ class Unpickled:
 
     def _unpickle(self, data):
         return data
-
-
-class StringSet(Set):
-    _pickle = Unpickled._pickle
-    _unpickle = Unpickled._unpickle
-    _pickle_3 = _pickle
-    _unpickle_3 = _unpickle
-    _pickle_value = _pickle
-    _unpickle_value = _unpickle
-    _pickle_key = _pickle
-    _unpickle_key = _unpickle
-
-
-class StringDict(Dict):
-    _pickle = Unpickled._pickle
-    _unpickle = Unpickled._unpickle
-    _pickle_3 = _pickle
-    _unpickle_3 = _unpickle
-    _pickle_value = _pickle
-    _unpickle_value = _unpickle
-    _pickle_key = _pickle
-    _unpickle_key = _unpickle
-
-
-class JSONDict(Dict):
-    _pickle_key = Unpickled._pickle
-    _unpickle_key = Unpickled._unpickle
-
-    def _pickle(self, x):
-        return json.dumps(x)
-
-    def _unpickle(self, x):
-        return json.loads(b2u(x))
-
-    _pickle_3 = _pickle
-    _unpickle_3 = _unpickle
-    _pickle_value = _pickle
-    _unpickle_value = _unpickle
-
-
-class XMLDict(Dict):
-    _pickle_key = Unpickled._pickle
-    _unpickle_key = Unpickled._unpickle
-
-    def _pickle(self, data):
-        return dumptree(data)
-
-    def _unpickle(self, pickled_data):
-        return root(parse_xml(BytesIO(pickled_data)))
-
-    _pickle_3 = _pickle
-    _unpickle_3 = _unpickle
-    _pickle_value = _pickle
-    _unpickle_value = _unpickle
 
 
 class IconStore:
@@ -226,6 +250,7 @@ class RedisIconStore(IconStore):
     def _setup(self):
         if not self._redis:
             self._redis = redis()  # XXX test cases won't get correctly unpicked because of this
+        JSONDict = _get_redis_collection_classes()['JSONDict']
         self.icons = LRUProxyDict(
             JSONDict(key=f"{self._name}_icons", redis=self._redis, writeback=True), maxsize=config.cache_size
         )
@@ -302,16 +327,43 @@ class SAMLStoreBase:
         watched = kwargs.pop('watched', None)
         scheduler = kwargs.pop('scheduler', None)
         if watched is not None and scheduler is not None:
+            is_mem = isinstance(self, MemoryStore)
+            covered_children = set()
             for r in watched.walk():
+                if is_mem and id(r) in covered_children:
+                    # Entity was already copied & indexed as part of its parent
+                    # directory aggregate; only register its collection alias if any.
+                    if r.t is not None and r.name is not None:
+                        self.md[r.name] = [e.get('entityID') for e in iter_entities(r.t)]
+                    continue
+                r_validated = False
                 if r.t is None and len(r.children) > 0:
+                    valid_children = [c for c in r.children if c.t is not None]
+                    # Skip re-validating the parent aggregate when every child
+                    # already passed XSD validation on load and had no ``post``
+                    # pipeline callbacks that could have mutated its XML.
+                    already_validated = bool(valid_children) and all(
+                        c.opts.validate_schema and not c.post for c in valid_children
+                    )
                     r.t = entitiesdescriptor(
-                        list(filter(lambda c: c is not None, [c.t for c in r.children])),
+                        [c.t for c in valid_children],
                         name=r.name,
-                        validate=True,
+                        validate=not already_validated,
                         filter_invalid=True,
                     )
+                    r_validated = r.t is not None
+                    if is_mem and r.t is not None:
+                        # Record children covered by this parent aggregate so
+                        # MemoryStore skips re-cloning & re-indexing each child
+                        # individually later in the walk.
+                        covered_children.update(id(c) for c in valid_children)
+                elif r.t is not None:
+                    r_validated = bool(r.opts.validate_schema and not r.post)
                 if r.t is not None:
-                    self.update(r.t, tid=r.name, etag=r.etag)
+                    if is_mem:
+                        self.update(r.t, tid=r.name, etag=r.etag, _validated=r_validated)
+                    else:
+                        self.update(r.t, tid=r.name, etag=r.etag)
                 else:
                     log.debug(f'Nothing to update for resource {r.name} with {len(r.children)} children')
 
@@ -353,7 +405,18 @@ class SAMLStoreBase:
             return res
         else:
             log.debug("filtering %d entities using xpath %s" % (len(res), xp))
-            t = entitiesdescriptor(res, 'dummy', lookup_fn=self.lookup)
+            # Fast path for the common SAML role/child-element XPath selector
+            # ``//md:EntityDescriptor[md:<ChildTag>]``: test each EntityDescriptor
+            # directly instead of deep-copying all entities into a throwaway
+            # aggregate tree just to run XPath over it.
+            m = _SIMPLE_MD_CHILD_XP.match(xp.strip())
+            if m is not None and all(e.tag == _MD_ENTITY_DESCRIPTOR for e in res):
+                child_clark = f"{{{NS['md']}}}{m.group(1)}"
+                res = [e for e in res if e.find(child_clark) is not None]
+                log.debug("got %d entities after filtering" % len(res))
+                return res
+            # Throwaway wrapper used solely to evaluate ``xp``; skip schema validation.
+            t = entitiesdescriptor(res, 'dummy', lookup_fn=self.lookup, validate=False)
             if t is None:
                 return []
             res = root(t).xpath(xp, namespaces=NS, smart_strings=False)
@@ -522,11 +585,13 @@ class EmptyStore(SAMLStoreBase):
 
 class RedisWhooshStore(SAMLStoreBase):  # TODO: This needs a gc mechanism for keys (uuids)
     def json_dict(self, name):
+        JSONDict = _get_redis_collection_classes()['JSONDict']
         return LRUProxyDict(
             JSONDict(key=f'{self._name}_{name}', redis=self._redis, writeback=True), maxsize=config.cache_size
         )
 
     def xml_dict(self, name):
+        XMLDict = _get_redis_collection_classes()['XMLDict']
         return LRUProxyDict(
             XMLDict(key=f'{self._name}_{name}', redis=self._redis, writeback=True), maxsize=config.cache_size
         )
@@ -546,6 +611,10 @@ class RedisWhooshStore(SAMLStoreBase):  # TODO: This needs a gc mechanism for ke
             self.reset()
 
     def _setup(self):
+        # Defer whoosh imports until RedisWhooshStore is actually instantiated.
+        from whoosh.fields import ID, KEYWORD, NGRAMWORDS, Schema
+        from whoosh.filedb.filestore import FileStorage
+
         self._redis = getattr(self, '_redis', None)
         if not self._redis:
             self._redis = redis()  # XXX test cases won't get correctly unpicked because of this
@@ -620,6 +689,8 @@ class RedisWhooshStore(SAMLStoreBase):  # TODO: This needs a gc mechanism for ke
                     info = self._index_prep(entity_simple_info(e))
                     ref = object_id(e)
                     writer.add_document(object_id=ref, **info)
+
+                from whoosh.writing import CLEAR
 
                 writer.mergetype = CLEAR
         finally:
@@ -772,6 +843,8 @@ class RedisWhooshStore(SAMLStoreBase):  # TODO: This needs a gc mechanism for ke
                 res.extend(self.lookup(item))
             return res
 
+        from whoosh.qparser import QueryParser
+
         key = self._prep_key(key)
         qp = QueryParser("object_id", schema=self.schema)
         q = qp.parse(key)
@@ -787,6 +860,8 @@ class RedisWhooshStore(SAMLStoreBase):  # TODO: This needs a gc mechanism for ke
 
     @ttl_cache(ttl=config.cache_ttl, maxsize=config.cache_size)
     def search(self, query=None, path=None, entity_filter=None, related=None):
+        from whoosh.qparser import MultifieldParser
+
         if entity_filter:
             query = f"{query!s} AND {entity_filter!s}"
         query = self._prep_key(query)
@@ -812,6 +887,10 @@ class MemoryStore(SAMLStoreBase):
         self.md = dict()
         self.index = dict()
         self.entities = dict()
+        # Tracks whether every entity stored so far came from a schema-validated
+        # source; allows ``select`` to skip redundant re-validation of the whole
+        # aggregate when True.
+        self._all_validated = True
 
         for hn in DINDEX:
             self.index.setdefault(hn, {})
@@ -835,29 +914,101 @@ class MemoryStore(SAMLStoreBase):
         return list(self.index.setdefault('attr', {}).setdefault(a, {}).keys())
 
     def _modify(self, entity, modifier):
-        def _m(idx, vv):
-            getattr(idx.setdefault(vv, EntitySet()), modifier)(entity)
+        """Apply *modifier* (``"add"``, ``"discard"``, or an EntitySet method name) across all indexes."""
+        if modifier == "add":
+            self._index(entity)
+        elif modifier == "discard":
+            self._unindex(entity)
+        else:
+            def _m(idx, vv):
+                eset = idx.get(vv)
+                if eset is None:
+                    eset = EntitySet()
+                    idx[vv] = eset
+                getattr(eset, modifier)(entity)
 
-        for hn in DINDEX:
-            _m(self.index[hn], hash_id(entity, hn, False))
+            for hn in DINDEX:
+                _m(self.index[hn], hash_id(entity, hn, False))
 
-        attr_idx = self.index.setdefault('attr', {})
-        for attr, values in list(entity_attribute_dict(entity).items()):
-            vidx = attr_idx.setdefault(attr, {})
+            attr_idx = self.index.setdefault('attr', {})
+            for attr, values in entity_attribute_dict(entity).items():
+                vidx = attr_idx.setdefault(attr, {})
+                for v in values:
+                    _m(vidx, v)
+
+    def _index(self, entity, entity_id=None):
+        """Insert *entity* into the digest (sha1/sha256/null) and attribute indexes.
+
+        Inlines hash computation, ``EntitySet._e`` writes, and reuses *entity_id*
+        to avoid per-index ``getattr`` dispatch and repeated XML attribute reads
+        across thousands of entities.
+        """
+        if entity_id is None:
+            entity_id = entity.get('entityID')
+        # Encode once and share across both SHA-1 and SHA-256 digest indexes.
+        eid_bytes = entity_id.encode('utf-8')
+        sha1_hex = hashlib.sha1(eid_bytes).hexdigest()
+        sha256_hex = hashlib.sha256(eid_bytes).hexdigest()
+
+        idx_sha1 = self.index['sha1']
+        eset = idx_sha1.get(sha1_hex)
+        if eset is None:
+            eset = EntitySet()
+            idx_sha1[sha1_hex] = eset
+        eset._e[entity_id] = entity
+
+        idx_sha256 = self.index['sha256']
+        eset = idx_sha256.get(sha256_hex)
+        if eset is None:
+            eset = EntitySet()
+            idx_sha256[sha256_hex] = eset
+        eset._e[entity_id] = entity
+
+        idx_null = self.index['null']
+        eset = idx_null.get(entity_id)
+        if eset is None:
+            eset = EntitySet()
+            idx_null[entity_id] = eset
+        eset._e[entity_id] = entity
+
+        attr_idx = self.index['attr']
+        # entity_attribute_dict already populates ATTRS['role'] with 'idp'/'sp'/'aa',
+        # so we don't need separate is_idp()/is_sp() role-indexing passes here.
+        for attr, values in entity_attribute_dict(entity, entity_id=entity_id).items():
+            vidx = attr_idx.get(attr)
+            if vidx is None:
+                vidx = {}
+                attr_idx[attr] = vidx
             for v in values:
-                _m(vidx, v)
+                eset = vidx.get(v)
+                if eset is None:
+                    eset = EntitySet()
+                    vidx[v] = eset
+                eset._e[entity_id] = entity
 
-        vidx = attr_idx.setdefault(ATTRS['role'], {})
-        if is_idp(entity):
-            _m(vidx, "idp")
-        if is_sp(entity):
-            _m(vidx, "sp")
+    def _unindex(self, entity, entity_id=None):
+        """Remove *entity* from the digest and attribute indexes without allocating empty sets."""
+        if entity_id is None:
+            entity_id = entity.get('entityID')
+        eid_bytes = entity_id.encode('utf-8')
 
-    def _index(self, entity):
-        return self._modify(entity, "add")
+        for idx, key in (
+            (self.index['sha1'], hashlib.sha1(eid_bytes).hexdigest()),
+            (self.index['sha256'], hashlib.sha256(eid_bytes).hexdigest()),
+            (self.index['null'], entity_id),
+        ):
+            eset = idx.get(key)
+            if eset is not None:
+                eset._e.pop(entity_id, None)
 
-    def _unindex(self, entity):
-        return self._modify(entity, "discard")
+        attr_idx = self.index['attr']
+        for attr, values in entity_attribute_dict(entity, entity_id=entity_id).items():
+            vidx = attr_idx.get(attr)
+            if vidx is not None:
+                for v in values:
+                    eset = vidx.get(v)
+                    if eset is not None:
+                        eset._e.pop(entity_id, None)
 
     def _get_index(self, a, v):
         if a in DINDEX:
@@ -891,26 +1042,51 @@ class MemoryStore(SAMLStoreBase):
         """
         return deepcopy(entity)
 
-    def update(self, t, tid=None, etag=None, lazy=True):
+    def _store_single_cloned(self, stored):
+        """Replace and re-index a single already-detached ``EntityDescriptor`` in the store."""
+        entity_id = stored.get('entityID')
+        old = self.entities.get(entity_id)
+        if old is not None:
+            self._unindex(old, entity_id=entity_id)
+        self._index(stored, entity_id=entity_id)
+        self.entities[entity_id] = stored  # TODO: merge?
+        return entity_id
+
+    def update(self, t, tid=None, etag=None, lazy=True, _validated=False):
+        """Insert or replace entities from ``t`` in the in-memory store.
+
+        :param t: An ``EntityDescriptor`` or ``EntitiesDescriptor`` element/tree.
+        :param tid: Optional collection identifier under ``self.md``.
+        :param etag: Optional resource ETag (unused by ``MemoryStore``).
+        :param lazy: Kept for store-interface compatibility.
+        :param _validated: True when *t* is already known to be XSD-valid; any
+            unvalidated update clears ``self._all_validated`` so downstream
+            ``select`` pipes perform full validation.
+        """
+        if not _validated:
+            self._all_validated = False
         relt = root(t)
         assert relt is not None
-        if relt.tag == "{{{}}}EntityDescriptor".format(NS['md']):
+        if relt.tag == _MD_ENTITY_DESCRIPTOR:
             stored = self._stored_entity(relt)
-            entity_id = stored.get('entityID')
-            old = self.entities.get(entity_id)
-            if old is not None:
-                self._unindex(old)
-            self._index(stored)
-            self.entities[entity_id] = stored  # TODO: merge?
+            entity_id = self._store_single_cloned(stored)
             if tid is not None:
                 self.md[tid] = [entity_id]
-        elif relt.tag == "{{{}}}EntitiesDescriptor".format(NS['md']):
+        elif relt.tag == _MD_ENTITIES_DESCRIPTOR:
             if tid is None:
                 tid = relt.get('Name')
-            lst = []
-            for e in iter_entities(t):
-                self.update(e)
-                lst.append(e.get('entityID'))
+            # Native batch cloning detaches all EntityDescriptors from the feed
+            # document in a single Rust pass instead of per-entity Python
+            # deepcopy() calls.
+            clone_matching = getattr(relt, 'clone_matching_elements', None)
+            if clone_matching is not None:
+                stored_entities = clone_matching(_MD_ENTITY_DESCRIPTOR)
+                lst = [self._store_single_cloned(stored) for stored in stored_entities]
+            else:
+                lst = []
+                for e in iter_entities(t):
+                    stored = self._stored_entity(e)
+                    lst.append(self._store_single_cloned(stored))
             self.md[tid] = lst
 
     def lookup(self, key):

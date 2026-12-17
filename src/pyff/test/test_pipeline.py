@@ -1411,11 +1411,6 @@ class SigningTest(PipeLineTest):
         XMLSchema URI, but only 'xs' is ever referenced (via xsi:type="xs:string"). The
         genuinely unused 'xsd' declaration must still be pruned.
         """
-        from pyuppsala import etree
-
-        if not hasattr(etree, 'cleanup_namespaces'):
-            self.skipTest("the XML backend does not support namespace cleanup")
-
         entity = 'https://app.comfact.se/pdss/metadata/d70a69a512a2418f'
         tmpfile = tempfile.NamedTemporaryFile('w').name
         try:
@@ -1438,6 +1433,62 @@ class SigningTest(PipeLineTest):
                 os.unlink(tmpfile)
             except OSError:
                 pass
+
+    def test_publish_consolidates_entity_namespaces(self):
+        """Regression test for https://github.com/IdentityPython/pyFF/issues/364.
+
+        Entities parsed with generated or per-entity namespace prefixes (e.g. ns0:)
+        must consolidate onto the root EntitiesDescriptor bindings (md:, etc.)
+        without leaving redundant xmlns declarations on EntityDescriptor elements.
+        """
+        import re
+
+        entity = 'https://app.comfact.se/pdss/metadata/d70a69a512a2418f'
+        src_xml = (
+            f'<ns0:EntityDescriptor xmlns:ns0="{NS["md"]}"'
+            f' xmlns:ns1="{NS["mdrpi"]}"'
+            f' xmlns:unused="urn:example:unused"'
+            f' entityID="{entity}">'
+            f'<ns0:Extensions>'
+            f'<ns1:RegistrationInfo registrationAuthority="https://fed.example.org/"/>'
+            f'</ns0:Extensions>'
+            f'<ns0:SPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">'
+            f'<ns0:AssertionConsumerService'
+            f' Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST"'
+            f' Location="https://sp.example.org/acs" index="0"/>'
+            f'</ns0:SPSSODescriptor>'
+            f'</ns0:EntityDescriptor>'
+        )
+        srcfile = tempfile.NamedTemporaryFile('w', suffix='.xml', delete=False)
+        srcfile.write(src_xml)
+        srcfile.close()
+        tmpfile = tempfile.NamedTemporaryFile('w', suffix='.xml', delete=False)
+        tmpfile.close()
+        try:
+            self.exec_pipeline(
+                f"""
+- load:
+   - file://{srcfile.name}
+- select
+- publish: {tmpfile.name}
+"""
+            )
+            raw = open(tmpfile.name, encoding='utf-8').read()
+            m = re.search(r'<md:EntitiesDescriptor\b[^>]*>', raw)
+            assert m is not None, raw[:300]
+            body = raw[m.end() :]
+            assert 'ns0:' not in raw
+            assert 'ns1:' not in raw
+            assert 'unused' not in raw
+            assert not re.search(r'\sxmlns(?::[A-Za-z0-9_.-]+)?=', body), body[:400]
+            assert '<md:EntityDescriptor ' in body
+            assert '<mdrpi:RegistrationInfo ' in body
+        finally:
+            for path in (srcfile.name, tmpfile.name):
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
 
     def test_xslt_cleanup_keeps_xsi_type_prefixes(self):
         """XSLT-rewritten metadata must stay well-formed when attributes use xsi:/xsd: prefixes.

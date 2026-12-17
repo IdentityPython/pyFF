@@ -9,11 +9,15 @@ import functools
 import os
 import traceback
 from collections.abc import Iterable
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 import yaml
-from apscheduler.schedulers.background import BackgroundScheduler
 from pyuppsala.etree import Element, ElementTree
+
+# Defer apscheduler import to type-checking only to keep CLI startup fast when
+# no background scheduler is instantiated.
+if TYPE_CHECKING:
+    from apscheduler.schedulers.background import BackgroundScheduler
 
 from pyff.exceptions import PyffException
 from pyff.logs import get_log

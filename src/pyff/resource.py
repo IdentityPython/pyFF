@@ -6,6 +6,7 @@ An abstraction layer for metadata fetchers. Supports both synchronous and asynch
 
 from __future__ import annotations
 
+import logging
 import os
 import traceback
 from collections import defaultdict, deque
@@ -289,6 +290,9 @@ class Resource(Watchable):
         self.last_parser: PyffParser | None = None  # importing PyffParser in this module causes a loop
         self._infos: deque[ResourceInfo] = deque(maxlen=config.info_buffer_size)
         self.children: deque[Resource] = deque()
+        # O(1) url -> index map into ``self.children`` so add_child() avoids
+        # linear scans when loading directories with hundreds of entity files.
+        self._children_by_url: dict[str, int] = {}
         self.trust_info: dict | None = None
         self.md_sources: dict | None = None
         self._setup()
@@ -518,19 +522,31 @@ class Resource(Watchable):
                 return
         raise ValueError(f"Resource {r.url} not present - use add_child")
 
+    def _sync_children_index(self) -> None:
+        """Rebuild ``_children_by_url`` if ``self.children`` was mutated externally."""
+        if len(self._children_by_url) != len(self.children):
+            self._children_by_url = {c.url: i for i, c in enumerate(self.children)}
+
     def add_child(self, url: str, opts: ResourceOpts) -> Resource:
         """
         Spent 3 man days. Make sure to make a deep copy of opts.
 
         """
         r = Resource(url, opts)
-        if r in self.children:
-            log.debug(f'\n\n{self}:\nURL {url}\nReplacing child {r}')
-            self._replace(r)
+        self._sync_children_index()
+        idx = self._children_by_url.get(r.url)
+        if idx is not None and idx < len(self.children) and self.children[idx].url == r.url:
+            # Guard DEBUG formatting because ``repr(self)`` / ``repr(r)`` is expensive
+            # on large directory parents with hundreds of children.
+            if log.isEnabledFor(logging.DEBUG):
+                log.debug(f'\n\n{self}:\nURL {url}\nReplacing child {r}')
+            self.children[idx] = r
         else:
-            log.debug(f'\n\n{self}:\nURL {url}\nAdding child {r}')
-            if not r.opts.via:
-                log.debug('Empty Via')
+            if log.isEnabledFor(logging.DEBUG):
+                log.debug(f'\n\n{self}:\nURL {url}\nAdding child {r}')
+                if not r.opts.via:
+                    log.debug('Empty Via')
+            self._children_by_url[r.url] = len(self.children)
             self.children.append(r)
 
         return r
@@ -595,10 +611,23 @@ class Resource(Watchable):
             info.reason = r.reason
 
             if r.ok:
-                data = r.text
+                # Pass raw UTF-8/ASCII bytes through for non-directory feeds so
+                # bytes-capable XML parsers (SAMLMetadataResourceParser) parse
+                # directly from bytes without decoding to str and re-encoding.
+                raw = r.content
+                enc = (r.encoding or '').lower().replace('_', '-')
+                if (
+                    isinstance(raw, bytes)
+                    and not self.url.startswith('dir://')
+                    and enc in ('', 'utf-8', 'utf8', 'ascii')
+                ):
+                    data = raw
+                else:
+                    data = r.text
                 _etag = r.headers.get('ETag', None)
                 if not _etag:
-                    _etag = hex_digest(r.text, 'sha256')
+                    # Hash raw bytes directly when available to avoid encoding ``r.text``.
+                    _etag = hex_digest(raw if isinstance(raw, bytes) else data, 'sha256')
                 self.etag = _etag
             elif self.local_copy_fn is not None:
                 log.warning(

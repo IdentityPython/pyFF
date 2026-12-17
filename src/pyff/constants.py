@@ -115,6 +115,9 @@ class BaseSetting:
         self.value = None
         self.long = long
         self.hidden = hidden
+        # Precompute the PYFF_* environment variable name once instead of
+        # normalizing ``self.name`` on every descriptor read.
+        self._env_key = "PYFF_{}".format(self.name.upper().replace('.', '_').replace('-', '_'))
         self.fallback = pyconfig.setting(f'pyff.{self.name}', default, allow_default=True)
 
     @property
@@ -145,7 +148,7 @@ class BaseSetting:
         v = self.value
         if v is None:
             v = os.environ.get(
-                "PYFF_{}".format(self.name.upper().replace('.', '_').replace('-', '_')),
+                self._env_key,
                 self.fallback.__get__(instance, owner),
             )
         if v is not None:

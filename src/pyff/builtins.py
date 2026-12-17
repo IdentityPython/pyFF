@@ -10,6 +10,7 @@ import json
 import operator
 import os
 import re
+import stat
 import sys
 import threading
 import traceback
@@ -45,6 +46,7 @@ from pyff.samlmd import (
     set_reginfo,
     sort_entities,
 )
+from pyff.store import MemoryStore
 from pyff.utils import (
     cert_dict,
     cert_info,
@@ -57,6 +59,7 @@ from pyff.utils import (
     parse_xml,
     root,
     safe_write,
+    safe_write_tree,
     total_seconds,
     unicode_stream,
     utc_now,
@@ -217,6 +220,34 @@ def end(req: Plumbing.Request, *opts):
     sys.exit(code)
 
 
+def _first_pipe_replaces_tree(pipeline) -> bool:
+    """Return True if the first statement of *pipeline* is ``select``.
+
+    A leading ``select`` constructs a brand-new working tree from the store
+    without reading ``req.t``. Detecting that up front lets :func:`fork` skip
+    an expensive ``deepcopy(req.t)`` of a large parent aggregate (e.g. an
+    eduGAIN working tree) that would immediately be discarded.
+
+    :param pipeline: The YAML-parsed pipeline list passed to ``fork``.
+    :return: True when the first pipe statement is unambiguously ``select``.
+    """
+    if not isinstance(pipeline, list) or not pipeline:
+        return False
+    # Pipeline statements parsed from YAML may be a bare string ("select"),
+    # a single-entry mapping ({"select": [...]}), or a sequence (["select", ...]).
+    first = pipeline[0]
+    if isinstance(first, str):
+        head = first.split(None, 1)[0]
+    elif isinstance(first, dict) and len(first) == 1:
+        key = next(iter(first.keys()))
+        head = key.split(None, 1)[0] if isinstance(key, str) else None
+    elif isinstance(first, (list, tuple)) and first and isinstance(first[0], str):
+        head = first[0].split(None, 1)[0]
+    else:
+        return False
+    return head == 'select'
+
+
 @pipe
 def fork(req: Plumbing.Request, *opts):
     """
@@ -300,7 +331,9 @@ def fork(req: Plumbing.Request, *opts):
     if req.t is not None:
         if 'parsecopy' in opts:
             nt = root(parse_xml(BytesIO(dumptree(req.t))))
-        else:
+        elif not _first_pipe_replaces_tree(req.args):
+            # Skip deep-copying the parent aggregate when the forked pipeline
+            # begins with ``select``, which overwrites ``ireq.t`` immediately.
             nt = deepcopy(req.t)
 
     if not isinstance(req.args, list):
@@ -578,15 +611,19 @@ def publish(req: Plumbing.Request, *opts):
         output_file = m.group(1)
         resource_name = m.group(2)
     out = output_file
-    data = req.t
+    raw_mode = req.args.get('raw')
+    pretty = req.args.get('pretty_print')
 
-    if not req.args.get('raw'):
-        data = dumptree(req.t, pretty_print=req.args.get('pretty_print'))
-
+    # In non-raw mode stream the XML tree directly to disk via safe_write_tree
+    # (pyuppsala's parallel streaming writer) to avoid allocating a full
+    # serialized bytes copy of large aggregates in memory.
     if os.path.isdir(output_file):
         file_name = "{}{}".format(enc(req.id), req.args.get('ext'))
         out = os.path.join(output_file, file_name)
-        safe_write(out, data, mkdirs=True)
+        if not raw_mode:
+            safe_write_tree(out, req.t, pretty_print=pretty, mkdirs=True)
+        else:
+            safe_write(out, req.t, mkdirs=True)
         if req.args.get('hash_link'):
             link_name = "{}{}".format(enc(hash_id(req.id)), req.args.get('ext'))
             link_path = os.path.join(output_file, link_name)
@@ -594,10 +631,18 @@ def publish(req: Plumbing.Request, *opts):
                 os.unlink(link_path)
             os.symlink(file_name, link_path)
     else:
-        safe_write(out, data, mkdirs=True)
+        if not raw_mode:
+            safe_write_tree(out, req.t, pretty_print=pretty, mkdirs=True)
+        else:
+            safe_write(out, req.t, mkdirs=True)
 
     if req.args.get('update_store'):
-        req.store.update(req.t, tid=resource_name)  # TODO maybe this is not the right thing to do anymore
+        if isinstance(req.store, MemoryStore):
+            # Non-raw publishes already passed validate_document() above, so
+            # preserve MemoryStore._all_validated to avoid redundant re-validation.
+            req.store.update(req.t, tid=resource_name, _validated=not raw_mode)
+        else:
+            req.store.update(req.t, tid=resource_name)  # TODO maybe this is not the right thing to do anymore
     return req.t
 
 
@@ -949,13 +994,22 @@ def select(req: Plumbing.Request, *opts):
         entities = list(filter(lambda e: _match(match, e) is not None, entities))
         log.debug(f"returning {len(entities)} entities after match")
 
-    ot = entitiesdescriptor(entities, name)
+    # Skip full-aggregate XSD validation when every entity currently in the
+    # MemoryStore already passed schema validation on ingest; keep validation
+    # enabled for empty selections or stores that contain unvalidated inputs.
+    need_validate = (not entities) or (not getattr(req.md.store, '_all_validated', False))
+    ot = entitiesdescriptor(entities, name, validate=need_validate)
     if ot is None:
         raise PipeException("empty select - stop")
 
     if req.plumbing.id != name:
         log.debug(f"storing synthetic collection {name}")
-        req.store.update(ot, name)
+        if isinstance(req.store, MemoryStore):
+            # ``ot`` is either freshly validated above or composed exclusively
+            # of already-validated entities from the store.
+            req.store.update(ot, name, _validated=True)
+        else:
+            req.store.update(ot, name)
 
     return ot
 
@@ -1363,6 +1417,42 @@ def _pkcs11_signature_method(method_override, cert_pem, ec_curve) -> tuple[str, 
     return signature_method, ec_curve
 
 
+@functools.lru_cache(maxsize=32)
+def _load_sign_key_file_cached(path: str, mtime_ns: int, size: int):
+    """Load and cache a signing private key keyed by ``(path, mtime_ns, size)``."""
+    return pybergshamra.load_key_file(path)
+
+
+def _load_sign_key_file(path: str):
+    """Load an on-disk signing key, caching regular files by stat identity.
+
+    Avoids repeated disk I/O and PEM/DER parsing across per-entity MDQ signing
+    requests while automatically picking up key rotations when ``mtime_ns`` or
+    ``size`` changes. Non-regular files (e.g. FIFOs or ``/dev/fd/*``) bypass
+    the cache.
+    """
+    st = os.stat(path)
+    if stat.S_ISREG(st.st_mode):
+        return _load_sign_key_file_cached(path, st.st_mtime_ns, st.st_size)
+    return pybergshamra.load_key_file(path)
+
+
+@functools.lru_cache(maxsize=32)
+def _load_cert_pem_file_cached(path: str, mtime_ns: int, size: int) -> str:
+    """Read and cache a PEM certificate file keyed by ``(path, mtime_ns, size)``."""
+    with open(path) as fd:
+        return fd.read()
+
+
+def _load_cert_pem_file(path: str) -> str:
+    """Read a signing certificate PEM file, caching regular files by stat identity."""
+    st = os.stat(path)
+    if stat.S_ISREG(st.st_mode):
+        return _load_cert_pem_file_cached(path, st.st_mtime_ns, st.st_size)
+    with open(path) as fd:
+        return fd.read()
+
+
 @pipe
 def sign(req: Plumbing.Request, *_opts):
     """
@@ -1493,8 +1583,7 @@ def sign(req: Plumbing.Request, *_opts):
     # Read the certificate (if provided) as PEM text to embed in X509Data.
     cert_pem = None
     if cert_file is not None:
-        with open(cert_file) as fd:
-            cert_pem = fd.read()
+        cert_pem = _load_cert_pem_file(cert_file)
 
     is_pkcs11_key = key_file.startswith("pkcs11:")
     if is_pkcs11_key:
@@ -1539,7 +1628,7 @@ def sign(req: Plumbing.Request, *_opts):
         # On-disk private key path.
         mgr = pybergshamra.KeysManager()
         ctx = pybergshamra.DsigContext(mgr)
-        key = pybergshamra.load_key_file(key_file)
+        key = _load_sign_key_file(key_file)
         mgr.add_key(key)
         if method_override is None:
             signature_method = sigalg.default_signature_method(key.algorithm_name)
@@ -1549,8 +1638,11 @@ def sign(req: Plumbing.Request, *_opts):
         log.debug(f"signing with a {key.algorithm_name} key using {signature_method}")
 
     if is_document_root(relt):
-        # The document API uses an owned XML handoff and imports the signed
-        # result into the existing document, preserving downstream tree identity.
+        # In pybergshamra >= 0.12.1 + pyuppsala >= 0.13.2, sign_enveloped_document
+        # streams C14N chunks directly from the live pyuppsala Document into a
+        # background digest thread and splices <ds:Signature> into the document
+        # in place, avoiding whole-document XML serialization and reparsing while
+        # preserving downstream tree identity.
         #
         # Only valid when ``relt`` is the document root. After ``first`` (an
         # MDQ single-entity request) the working document is an
@@ -1840,12 +1932,30 @@ def check_xml_namespaces(req: Plumbing.Request, *opts):
     if req.t is None:
         raise PipeException("Your pipeline is missing a select statement.")
 
-    # The check's intent is O(distinct namespace URIs) (~5 in real metadata), but a naive
-    # per-element walk reads the full in-scope nsmap on every element, so the same handful of
-    # root-inherited namespaces get urlparse-d tens of thousands of times (165k urlparse calls on
-    # the SWAMID corpus). Dedupe: validate each distinct URI exactly once.
+    # The check's intent is O(distinct namespace URIs) (~5 in real metadata),
+    # whereas a naive per-element walk reads the full in-scope nsmap on every
+    # element and re-validates the same root-inherited namespaces tens of
+    # thousands of times (165k urlparse calls on the SWAMID corpus).
+    #
+    # Fast path (pyuppsala >= 0.13.2): collect all distinct namespace URIs in a
+    # single native Rust scan without allocating Python element proxies. If all
+    # URIs are valid, return immediately; if an invalid URI is found, break into
+    # the Python walk below so the error message still reports the offending
+    # element's tag.
+    relt = root(req.t)
+    all_uris = getattr(relt, 'all_namespace_uris', None)
+    if all_uris is not None:
+        for uri in all_uris():
+            if not uri.startswith('urn:') and urlparse(uri).scheme not in ('http', 'https'):
+                break
+        else:
+            return req.t
+
+    # Fallback (for non-pyuppsala trees) and error-reporting path (to identify
+    # the offending element's tag). Dedupe with ``seen`` so each distinct URI
+    # is parsed at most once.
     seen = set()
-    for elt in root(req.t).iter():
+    for elt in relt.iter():
         if not isinstance(elt.tag, str):
             continue
         for _prefix, uri in elt.nsmap.items():
