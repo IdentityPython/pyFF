@@ -559,15 +559,11 @@ def entitiesdescriptor(
     else:
         t.extend(entities)
 
-    # lxml can prune unused namespace declarations after building the aggregate.
-    # pyuppsala preserves the declarations needed by imported subtrees but does
-    # not expose lxml's optional cleanup helper, so only request cleanup from
-    # backends that implement it.
-    cleanup_namespaces = getattr(etree, 'cleanup_namespaces', None)
-    if cleanup_namespaces is not None:
-        # Prefixes referenced only from QName-valued attributes
-        # (xsi:type="xsd:string") are invisible to lxml's usage tracking.
-        cleanup_namespaces(t, keep_ns_prefixes=qname_prefixes(t))
+    # Prune unused namespace declarations and consolidate descendant prefixes
+    # onto the root EntitiesDescriptor bindings. Prefixes referenced only from
+    # QName-valued attributes (e.g. xsi:type="xsd:string") are passed via
+    # keep_ns_prefixes so they are preserved for schema validation.
+    etree.cleanup_namespaces(t, keep_ns_prefixes=qname_prefixes(t))
 
     if config.devel_write_xml_to_file:
         import os

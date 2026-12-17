@@ -291,12 +291,25 @@ class TestEntitiesDescriptor(TestCase):
 
         from pyff.samlmd import entitiesdescriptor
 
-        t = entitiesdescriptor(self._entities(), 'https://md.example.org/first', lookup_fn=None, validate=False)
+        entities = [
+            etree.fromstring(
+                f'<md:EntityDescriptor xmlns:md="{self.MD}" xmlns:ds="{NS["ds"]}"'
+                f' entityID="https://e{i}.example.org/sp">'
+                f'<md:SPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">'
+                f'<md:KeyDescriptor><ds:KeyInfo/></md:KeyDescriptor>'
+                f'</md:SPSSODescriptor>'
+                f'<md:Organization><md:OrganizationName xml:lang="en">Org {i}</md:OrganizationName></md:Organization>'
+                f'</md:EntityDescriptor>'
+            )
+            for i in range(3)
+        ]
+
+        t = entitiesdescriptor(entities, 'https://md.example.org/first', lookup_fn=None, validate=False)
 
         self.assertNotIn('xml', t.nsmap)
         serialized = etree.tostring(t, encoding='unicode')
         self.assertNotIn('xmlns:xml=', serialized)
-        # the other pyff prefixes are still declared on the root
+        # Used pyff prefixes are consolidated onto the root; unused ones are pruned.
         self.assertEqual(NS['md'], t.nsmap.get('md'))
         self.assertEqual(NS['ds'], t.nsmap.get('ds'))
 

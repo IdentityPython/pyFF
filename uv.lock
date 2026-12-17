@@ -1298,7 +1298,7 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.8" },
     { name = "pyramid", specifier = ">=2.1" },
     { name = "pytz", specifier = ">=2025.2" },
-    { name = "pyuppsala", specifier = ">=0.13.2" },
+    { name = "pyuppsala", specifier = ">=0.13.3" },
     { name = "pyyaml", specifier = ">=3.10" },
     { name = "redis", specifier = ">=5.3.0" },
     { name = "redis-collections", specifier = ">=0.13.0" },
@@ -1421,14 +1421,14 @@ wheels = [
 
 [[package]]
 name = "pyuppsala"
-version = "0.13.2"
+version = "0.13.3"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/56/25/df05fea06b7379d67bef5a64e284a1310237692702d266e38a0982ff2eb4/pyuppsala-0.13.2.tar.gz", hash = "sha256:4ab623614908a0609c34a1c22e540ec44bbaa2f68ddea58760bf6762ced73475", size = 318724, upload-time = "2026-12-15T10:41:35.654Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/8b/97/53a61e704cc0189e5ce064e0a0c116f07168c818cc3986686b942b893b7a/pyuppsala-0.13.3.tar.gz", hash = "sha256:1bb73a45a821f8cf50bf772bb72acdb29b10a7c1f5c265ea0a828d8d47fefcdb", size = 322317, upload-time = "2026-12-17T12:22:43.631Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/cc/4d/b6996b170d40958b17ea3a1ac384114639a2cf9a92bd4439e6541fe721a9/pyuppsala-0.13.2-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:c8746b1a0faf2df087b5da63ab00c62d4817772a11b1a620cdb2763a2b396c82", size = 2499917, upload-time = "2026-12-15T10:41:30.059Z" },
-    { url = "https://files.pythonhosted.org/packages/5b/16/383e27154e923fc471c3cfd84668dfc485778f29289190439391083b80c9/pyuppsala-0.13.2-cp310-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:6c511e69103043a6fcf6de3dc3e46367d44e5ce2810c8b24b0ca288210347c47", size = 2794282, upload-time = "2026-12-15T10:41:31.574Z" },
-    { url = "https://files.pythonhosted.org/packages/81/32/3761179d19ca0f38f848cbad18279135290fa1f9bfa9e0bcfe5bb069b078/pyuppsala-0.13.2-cp310-abi3-win_amd64.whl", hash = "sha256:c9e36e671365f5dac7dc7cd76c6f590d3c5b54be3e6fa8bd0af486bc18511ebc", size = 2817865, upload-time = "2026-12-15T10:41:32.977Z" },
-    { url = "https://files.pythonhosted.org/packages/57/d5/4f053a19bee534c1445f8f475fee451ff07914bb3144092f59e249bf1b37/pyuppsala-0.13.2-cp310-abi3-win_arm64.whl", hash = "sha256:2678a258637e1ac323ee2703fb4ce2273e65421e904c73649a3290774b03a0ba", size = 2613361, upload-time = "2026-12-15T10:41:34.393Z" },
+    { url = "https://files.pythonhosted.org/packages/63/b6/9512782e8372ea06ff8bd60b3e04759bbc68d78d7e064a407313a856787e/pyuppsala-0.13.3-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:2433a63384459fda34b635e3438806a4e9a301b52e01a714389683495fde40ae", size = 2546691, upload-time = "2026-12-17T12:22:37.083Z" },
+    { url = "https://files.pythonhosted.org/packages/53/0a/9598f1e4937650381f974ada740af092f73ea95fdf4d5766e549213943aa/pyuppsala-0.13.3-cp310-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:2944a3df8ce74dfd4a82b0ef6c3be2204dc99308cd0ae5163674680162b9e352", size = 2846759, upload-time = "2026-12-17T12:22:38.441Z" },
+    { url = "https://files.pythonhosted.org/packages/6e/d0/aabb2f2f23ab44d2365e190f710834640acd485534d70d4ca99daff104ed/pyuppsala-0.13.3-cp310-abi3-win_amd64.whl", hash = "sha256:7e5e5b4105c1fa40081d397fc632f49824af44e805c69b1a9926b3fd9015b6d9", size = 2871873, upload-time = "2026-12-17T12:22:39.778Z" },
+    { url = "https://files.pythonhosted.org/packages/d1/18/367ed68743ceed6e864593da746a768a7e32fcece7c974b1d33bb6fd061c/pyuppsala-0.13.3-cp310-abi3-win_arm64.whl", hash = "sha256:daf978a571737e6a0ea5bd5cac32c6652c9e51071b78d0668e8749c859496c02", size = 2664691, upload-time = "2026-12-17T12:22:41.985Z" },
 ]
 
 [[package]]
